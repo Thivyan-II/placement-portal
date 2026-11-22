@@ -2,6 +2,7 @@
 const AuditLog = require('../mongo/AuditLog');
 const Notification = require('../mongo/Notification');
 const logger = require('../config/logger');
+const { isMongoUp } = require('../db/mongo');
 
 /**
  * Writes to MongoDB happen *after* the SQL transaction has committed and are
@@ -9,6 +10,11 @@ const logger = require('../config/logger');
  * a placement operation. Failures are themselves logged with the request ID.
  */
 function audit(req, { action, entity, entityId, changes }) {
+  if (!isMongoUp()) {
+    // Not an error per request: the connection outage itself is already logged by db/mongo.js.
+    (req.log || logger).warn({ action, entity, entityId: String(entityId) }, 'Audit entry skipped - MongoDB not connected');
+    return;
+  }
   AuditLog.create({
     actorId: req.user?.id,
     actorRole: req.user?.role,
@@ -22,6 +28,7 @@ function audit(req, { action, entity, entityId, changes }) {
 }
 
 function notify(userId, { type, title, message, data }) {
+  if (!isMongoUp()) return;
   Notification.create({ userId, type, title, message, data }).catch((err) =>
     logger.error({ err, userId, type }, 'Failed to write notification')
   );
