@@ -1,0 +1,48 @@
+# Local stack: PostgreSQL + MongoDB + API.
+#   docker compose up -d --build
+#   docker compose exec api npm run db:reset     # first run only: schema + seed
+# The React client runs separately with `npm run dev` in ./client.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: placement_portal
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+
+  mongo:
+    image: mongo:7
+    ports: ["27017:27017"]
+    volumes: [mongodata:/data/db]
+
+  api:
+    build: ./server
+    depends_on:
+      postgres: { condition: service_healthy }
+      mongo: { condition: service_started }
+    ports: ["4000:4000"]
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: placement_portal
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      MONGO_URI: mongodb://mongo:27017/placement_portal
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in a .env file next to docker-compose.yml}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-100}
+      LOG_LEVEL: info
+    volumes: [uploads:/app/uploads]
+
+volumes:
+  pgdata:
+  mongodata:
+  uploads:

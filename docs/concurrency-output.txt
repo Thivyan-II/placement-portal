@@ -1,0 +1,18 @@
+Concurrent booking test - 2026-11-21T18:06:18.039Z
+API: http://localhost:4000/api/v1
+Job #61 "Concurrency Demo - SDE Intern", fresh slot #9 at 2026-11-23T20:07:31.294Z
+Firing 50 simultaneous POST /slots/9/booking requests from 50 different shortlisted students...
+
+Status code   Count
+  201           1
+  409          49
+
+By outcome code:
+  BOOKED         1
+  SLOT_TAKEN     49
+
+Winner: student31 (booking #3)
+Sample 409 body: {"error":{"status":409,"code":"SLOT_TAKEN","message":"Sorry, this slot was just booked by another candidate","requestId":"2b080a55-40ed-4dfe-8300-f8bb3eea8cdf"}}
+All 50 requests completed in 361 ms
+
+RESULT: PASS - expected exactly 1 x 201 and 49 x 409

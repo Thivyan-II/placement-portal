@@ -1,0 +1,43 @@
+# Render Blueprint: API (Docker) + static client + managed PostgreSQL.
+# MongoDB is not offered by Render; create a free MongoDB Atlas cluster and set MONGO_URI.
+databases:
+  - name: placement-db
+    plan: free
+    databaseName: placement_portal
+
+services:
+  - type: web
+    name: placement-api
+    runtime: docker
+    rootDir: server
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase: { name: placement-db, property: connectionString }
+      - key: PG_SSL
+        value: "true"
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: MONGO_URI
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false # e.g. https://placement-client.onrender.com
+      - key: AUTH_RATE_LIMIT_MAX
+        value: "100"
+
+  - type: web
+    name: placement-client
+    runtime: static
+    rootDir: client
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        sync: false # e.g. https://placement-api.onrender.com/api/v1
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
