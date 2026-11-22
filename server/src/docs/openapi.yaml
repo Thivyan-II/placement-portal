@@ -1,0 +1,1000 @@
+openapi: 3.0.3
+info:
+  title: Campus Placement Portal API
+  version: 1.0.0
+  description: |
+    REST API for a campus placement portal with a transaction-protected interview scheduler.
+
+    **Roles** (permissions are data in `role_permissions`, checked per route):
+    - `STUDENT` — profile, resume upload, apply, book interview slots
+    - `RECRUITER` — post jobs for their company, move applicants through the pipeline, publish slots
+    - `TPO_ADMIN` — approve jobs, manage users/companies, read audit trail and stats
+
+    **Authentication**: `POST /auth/login` returns a short-lived JWT access token (15 min) and an
+    opaque refresh token (7 days, rotated on every use). Send the access token as
+    `Authorization: Bearer <token>`. On `401 TOKEN_EXPIRED`, call `POST /auth/refresh`.
+
+    **Errors** always use the `Error` schema. Status codes:
+    `201` create · `204` no content · `401` not authenticated · `403` authenticated but not permitted ·
+    `404` not found · `409` conflict with current state · `413` file too large · `415` wrong file type ·
+    `422` validation failed · `429` rate limited.
+
+    **Lists** accept `page`, `limit` (max 100), `sort` (`field` asc or `-field` desc) and return
+    `{ data, meta: { page, limit, total, totalPages, hasNext, hasPrev } }`.
+
+    Seeded demo accounts (password `Password@123`): `tpo@campus.edu`, `recruiter@acme.com`, `student1@campus.edu`.
+servers:
+  - url: /api/v1
+    description: This server
+tags:
+  - name: Auth
+  - name: Students
+  - name: Jobs
+  - name: Applications
+  - name: Interview slots
+  - name: Companies
+  - name: Users
+  - name: Audit & notifications
+  - name: Stats
+
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register as a student
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Account created and logged in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, example: student1@campus.edu }
+                password: { type: string, example: Password@123 }
+      responses:
+        '200':
+          description: Logged in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '401': { description: 'INVALID_CREDENTIALS or ACCOUNT_DISABLED', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Exchange a refresh token for a new token pair (rotation)
+      description: The presented refresh token is revoked. Re-using an already-rotated token revokes every session of that user (theft detection).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200':
+          description: New token pair
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+        '401': { description: 'REFRESH_INVALID, REFRESH_EXPIRED, REFRESH_REUSED or ACCOUNT_DISABLED', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke a refresh token (idempotent)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '204': { description: Logged out }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current user with role, permissions and profile
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /students/me:
+    get:
+      tags: [Students]
+      summary: Own student profile
+      description: 'Permission: `profile:read_own`'
+      responses:
+        '200': { description: Profile, content: { application/json: { schema: { $ref: '#/components/schemas/Student' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Students]
+      summary: Replace the student-editable part of the profile
+      description: 'PUT semantics: both fields are required (send `null` phone to clear it). Academic fields are TPO-controlled. Permission: `profile:update_own`'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName, phone]
+              properties:
+                fullName: { type: string, example: Ananya Sharma }
+                phone: { type: string, nullable: true, example: '9876543210' }
+      responses:
+        '200': { description: Updated profile, content: { application/json: { schema: { $ref: '#/components/schemas/Student' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /students/me/resume:
+    post:
+      tags: [Students]
+      summary: Upload (or replace) own resume
+      description: 'PDF only (MIME type and `%PDF-` signature both checked), max 2 MB. Permission: `resume:upload`'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [resume]
+              properties:
+                resume: { type: string, format: binary }
+      responses:
+        '201':
+          description: Uploaded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  resumeOriginalName: { type: string }
+                  resumeUploadedAt: { type: string, format: date-time }
+                  size: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { description: FILE_TOO_LARGE, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '415': { description: UNSUPPORTED_MEDIA_TYPE (not a PDF), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: FILE_REQUIRED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /students:
+    get:
+      tags: [Students]
+      summary: Browse students with eligibility filters
+      description: 'Backed by the composite index `(branch, batch, cgpa)`. Permission: `student:read`'
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { name: branch, in: query, schema: { type: string }, description: 'One branch or comma-separated list, e.g. `CSE,IT`' }
+        - { name: batch, in: query, schema: { type: integer, example: 2026 } }
+        - { name: minCgpa, in: query, schema: { type: number, example: 8 } }
+        - { name: maxBacklogs, in: query, schema: { type: integer, example: 0 } }
+        - { name: hasResume, in: query, schema: { type: boolean } }
+        - { name: q, in: query, schema: { type: string }, description: Name contains / roll number prefix }
+        - { name: sort, in: query, schema: { type: string, enum: [cgpa, -cgpa, rollNo, -rollNo, batch, -batch, backlogs, -backlogs, createdAt, -createdAt], default: -cgpa } }
+      responses:
+        '200': { description: Page of students, content: { application/json: { schema: { $ref: '#/components/schemas/StudentPage' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /students/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [Students]
+      summary: One student
+      description: 'Permission: `student:read`'
+      responses:
+        '200': { description: Student, content: { application/json: { schema: { $ref: '#/components/schemas/Student' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Students]
+      summary: Correct academic record (partial update)
+      description: 'PATCH semantics: send only the fields to change (at least one). Permission: `student:update` (TPO)'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                cgpa: { type: number, example: 8.7 }
+                backlogs: { type: integer, example: 0 }
+                branch: { $ref: '#/components/schemas/Branch' }
+                batch: { type: integer, example: 2026 }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Student' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /students/{id}/resume:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [Students]
+      summary: Download a resume (owner, recruiters, TPO)
+      responses:
+        '200': { description: PDF file, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /jobs:
+    get:
+      tags: [Jobs]
+      summary: List jobs
+      description: |
+        Visibility: students see only `OPEN` jobs (each with `myApplication`), recruiters see their company's jobs, TPO sees all.
+        Permission: `job:read`
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/JobStatus' } }
+        - { name: companyId, in: query, schema: { type: integer } }
+        - { name: batch, in: query, schema: { type: integer } }
+        - { name: branch, in: query, schema: { $ref: '#/components/schemas/Branch' } }
+        - { name: minCtc, in: query, schema: { type: number } }
+        - { name: q, in: query, schema: { type: string }, description: Title contains }
+        - { name: eligibleOnly, in: query, schema: { type: boolean }, description: 'Students: only jobs whose criteria they meet' }
+        - { name: sort, in: query, schema: { type: string, enum: [deadline, -deadline, ctcLpa, -ctcLpa, createdAt, -createdAt, title, -title], default: deadline } }
+      responses:
+        '200': { description: Page of jobs, content: { application/json: { schema: { $ref: '#/components/schemas/JobPage' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    post:
+      tags: [Jobs]
+      summary: Create a job posting (goes to PENDING_APPROVAL)
+      description: 'Recruiters post for their own company; TPO may pass `companyId`. Permission: `job:create`'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JobInput' }
+      responses:
+        '201':
+          description: Created
+          headers: { Location: { schema: { type: string } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /jobs/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [Jobs]
+      summary: One job (students also get `eligibility` problems and `myApplication`)
+      responses:
+        '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Jobs]
+      summary: Replace a job posting
+      description: 'Full replacement; only while `PENDING_APPROVAL` or `REJECTED`. Resubmits for approval. Permission: `job:update_own` + own company'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JobInput' }
+      responses:
+        '200': { description: Replaced, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'INVALID_JOB_STATE — job already approved/closed', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    patch:
+      tags: [Jobs]
+      summary: Partially update description, location or deadline
+      description: 'Permission: `job:update_own` + own company'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                description: { type: string }
+                location: { type: string, nullable: true }
+                deadline: { type: string, format: date-time }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: INVALID_JOB_STATE — job is closed, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /jobs/{id}/approval:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    patch:
+      tags: [Jobs]
+      summary: Approve or reject a pending job
+      description: 'Permission: `job:approve` (TPO). This is the endpoint used in the 403 demonstration: a student token gets 403.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVE, REJECT] }
+                note: { type: string }
+      responses:
+        '200': { description: Reviewed, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: INVALID_JOB_STATE — not pending, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /jobs/{id}/close:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    patch:
+      tags: [Jobs]
+      summary: Close an open job
+      description: 'Permission: `job:update_own` + own company'
+      responses:
+        '200': { description: Closed, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: INVALID_JOB_STATE — not OPEN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /jobs/{id}/applications:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Applications]
+      summary: Apply to a job (student)
+      description: 'Requires an uploaded resume and meeting the eligibility rules. Permission: `application:create`'
+      responses:
+        '201': { description: Applied, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'ALREADY_APPLIED, JOB_CLOSED or DEADLINE_PASSED', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: 'NOT_ELIGIBLE (details lists failed rules) or RESUME_REQUIRED', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    get:
+      tags: [Applications]
+      summary: Applicants for a job (recruiter of that company, or TPO)
+      description: 'Permission: `application:read_job` (own company) or `application:read_all`'
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/ApplicationStatus' } }
+        - { name: sort, in: query, schema: { type: string, enum: [createdAt, -createdAt, updatedAt, -updatedAt, cgpa, -cgpa, status, -status], default: -createdAt } }
+      responses:
+        '200': { description: Page of applications, content: { application/json: { schema: { $ref: '#/components/schemas/ApplicationPage' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /jobs/{id}/slots:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [Interview slots]
+      summary: Interview slots of a job
+      description: Students must have applied; they see `isBooked`/`bookedByMe` only. Recruiters/TPO also see who booked.
+      responses:
+        '200':
+          description: Slots
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Slot' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Interview slots]
+      summary: Publish an interview slot
+      description: 'Job must be approved. Permission: `slot:manage` + own company'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [startTime, endTime]
+              properties:
+                startTime: { type: string, format: date-time }
+                endTime: { type: string, format: date-time }
+                mode: { type: string, enum: [ONLINE, ONSITE], default: ONLINE }
+                location: { type: string, example: 'https://meet.example.com/abc' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Slot' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: INVALID_JOB_STATE, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /slots/{id}/booking:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Interview slots]
+      summary: Book an interview slot (transaction-protected)
+      description: |
+        Runs in a transaction with `SELECT ... FOR UPDATE` on the slot row, backed by `UNIQUE(slot_id)`.
+        Under concurrent requests exactly one caller receives 201; all others receive 409 `SLOT_TAKEN`.
+        Permission: `slot:book`
+      responses:
+        '201': { description: Booked, content: { application/json: { schema: { $ref: '#/components/schemas/Booking' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: 'SLOT_TAKEN, ALREADY_BOOKED, NOT_SHORTLISTED, NOT_APPLIED or SLOT_IN_PAST'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { status: 409, code: SLOT_TAKEN, message: 'Sorry, this slot was just booked by another candidate', requestId: 'c0a8...' } }
+
+  /slots/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    delete:
+      tags: [Interview slots]
+      summary: Delete an unbooked slot
+      description: 'Permission: `slot:manage` + own company'
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: SLOT_BOOKED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /bookings/me:
+    get:
+      tags: [Interview slots]
+      summary: Own booked interviews
+      responses:
+        '200':
+          description: Bookings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Booking' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /bookings/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    delete:
+      tags: [Interview slots]
+      summary: Cancel own booking
+      responses:
+        '204': { description: Cancelled }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: SLOT_IN_PAST, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /applications/me:
+    get:
+      tags: [Applications]
+      summary: Own applications (student)
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/ApplicationStatus' } }
+        - { name: jobId, in: query, schema: { type: integer } }
+        - { name: sort, in: query, schema: { type: string, enum: [createdAt, -createdAt, updatedAt, -updatedAt, status, -status] } }
+      responses:
+        '200': { description: Page, content: { application/json: { schema: { $ref: '#/components/schemas/ApplicationPage' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /applications:
+    get:
+      tags: [Applications]
+      summary: All applications (TPO)
+      description: 'Permission: `application:read_all`'
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/ApplicationStatus' } }
+        - { name: jobId, in: query, schema: { type: integer } }
+        - { name: sort, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Page, content: { application/json: { schema: { $ref: '#/components/schemas/ApplicationPage' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /applications/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [Applications]
+      summary: One application (owner, recruiter of the company, or TPO) with `allowedNext` states
+      responses:
+        '200': { description: Application, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /applications/{id}/status:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    patch:
+      tags: [Applications]
+      summary: Move an application through the lifecycle
+      description: |
+        Allowed: APPLIED → SHORTLISTED|REJECTED, SHORTLISTED → INTERVIEWED|REJECTED, INTERVIEWED → OFFERED|REJECTED.
+        OFFERED and REJECTED are final. Rejecting releases any booked slot.
+        Permission: `application:transition` (recruiters only for their own company).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: '#/components/schemas/ApplicationStatus' }
+                note: { type: string }
+      responses:
+        '200': { description: Transitioned, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: 'INVALID_TRANSITION or STALE_STATE'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { status: 409, code: INVALID_TRANSITION, message: 'Cannot move an application from APPLIED to OFFERED. Allowed: SHORTLISTED, REJECTED.', details: { from: APPLIED, to: OFFERED, allowed: [SHORTLISTED, REJECTED] }, requestId: '...' } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /companies:
+    get:
+      tags: [Companies]
+      summary: List companies
+      responses:
+        '200': { description: Companies, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Company' } } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Companies]
+      summary: Create a company
+      description: 'Permission: `company:manage`'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompanyInput' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Company' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: DUPLICATE name, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /companies/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    patch:
+      tags: [Companies]
+      summary: Update a company
+      description: 'Permission: `company:manage`'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompanyInput' }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Company' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /users:
+    get:
+      tags: [Users]
+      summary: List users
+      description: 'Permission: `user:manage`'
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { name: role, in: query, schema: { type: string, enum: [STUDENT, RECRUITER, TPO_ADMIN] } }
+        - { name: isActive, in: query, schema: { type: boolean } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [createdAt, -createdAt, email, -email, fullName, -fullName] } }
+      responses:
+        '200': { description: Page of users, content: { application/json: { schema: { $ref: '#/components/schemas/Page' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    post:
+      tags: [Users]
+      summary: Create a recruiter or TPO account
+      description: 'Permission: `user:manage`'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, fullName, role]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                fullName: { type: string }
+                role: { type: string, enum: [RECRUITER, TPO_ADMIN] }
+                companyId: { type: integer, description: Required when role is RECRUITER }
+                designation: { type: string }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: DUPLICATE email, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /users/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    patch:
+      tags: [Users]
+      summary: Activate/deactivate or rename a user
+      description: 'Deactivating revokes all refresh tokens. Permission: `user:manage`'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                isActive: { type: boolean }
+                fullName: { type: string }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: SELF_DEACTIVATION, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /audit-logs:
+    get:
+      tags: [Audit & notifications]
+      summary: Audit trail (MongoDB, append-only)
+      description: 'Permission: `audit:read`'
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { name: action, in: query, schema: { type: string, example: APPLICATION_STATUS_CHANGED } }
+        - { name: entity, in: query, schema: { type: string, example: application } }
+        - { name: entityId, in: query, schema: { type: string } }
+        - { name: actorId, in: query, schema: { type: integer } }
+      responses:
+        '200': { description: Page of log entries, content: { application/json: { schema: { $ref: '#/components/schemas/Page' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /notifications/me:
+    get:
+      tags: [Audit & notifications]
+      summary: Own notifications (meta.unread holds the unread count)
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+        - { name: unreadOnly, in: query, schema: { type: boolean } }
+      responses:
+        '200': { description: Page of notifications, content: { application/json: { schema: { $ref: '#/components/schemas/Page' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /notifications/me/read-all:
+    post:
+      tags: [Audit & notifications]
+      summary: Mark all own notifications read
+      responses:
+        '200': { description: Count updated, content: { application/json: { schema: { type: object, properties: { updated: { type: integer } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /notifications/{id}/read:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{24}$' } }
+    patch:
+      tags: [Audit & notifications]
+      summary: Mark one notification read
+      responses:
+        '200': { description: Notification }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /stats:
+    get:
+      tags: [Stats]
+      summary: Placement statistics
+      description: 'Permission: `stats:read`'
+      responses:
+        '200':
+          description: Stats
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  students: { type: integer }
+                  studentsPlaced: { type: integer }
+                  placementRate: { type: number }
+                  applicationsByStatus: { type: object, additionalProperties: { type: integer } }
+                  jobsByStatus: { type: object, additionalProperties: { type: integer } }
+                  topCompaniesByOffers: { type: array, items: { type: object, properties: { name: { type: string }, offers: { type: integer } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+    limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+
+  responses:
+    Unauthorized:
+      description: 'Not authenticated: UNAUTHORIZED, TOKEN_EXPIRED, TOKEN_INVALID or ACCOUNT_DISABLED'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: Authenticated but lacking the required permission, or the resource belongs to another company/user
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { status: 403, code: FORBIDDEN, message: 'Missing permission: job:approve', requestId: '...' } }
+    NotFound:
+      description: Resource not found
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Conflict:
+      description: Conflicts with the current state (e.g. DUPLICATE)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    ValidationError:
+      description: Request validation failed (one entry per field in details)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { status: 422, code: VALIDATION_ERROR, message: Request validation failed, details: [{ location: body, field: cgpa, message: cgpa must be less than or equal to 10 }], requestId: '...' } }
+    RateLimited:
+      description: Too many requests
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [status, code, message, requestId]
+          properties:
+            status: { type: integer, example: 409 }
+            code: { type: string, example: SLOT_TAKEN }
+            message: { type: string }
+            details: { description: Optional field errors or context }
+            requestId: { type: string, description: Matches the X-Request-Id response header and server logs }
+
+    PageMeta:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+        hasNext: { type: boolean }
+        hasPrev: { type: boolean }
+    Page:
+      type: object
+      properties:
+        data: { type: array, items: { type: object } }
+        meta: { $ref: '#/components/schemas/PageMeta' }
+
+    Branch: { type: string, enum: [CSE, IT, ECE, EEE, ME, CE, MCA, AIML] }
+    JobStatus: { type: string, enum: [PENDING_APPROVAL, OPEN, CLOSED, REJECTED] }
+    ApplicationStatus: { type: string, enum: [APPLIED, SHORTLISTED, INTERVIEWED, OFFERED, REJECTED] }
+
+    RegisterRequest:
+      type: object
+      required: [email, password, fullName, rollNo, branch, batch, cgpa]
+      properties:
+        email: { type: string, format: email, example: new.student@campus.edu }
+        password: { type: string, minLength: 8, description: 'At least one letter and one digit', example: Secret123 }
+        fullName: { type: string, example: Ananya Sharma }
+        rollNo: { type: string, example: R900001 }
+        branch: { $ref: '#/components/schemas/Branch' }
+        batch: { type: integer, example: 2026 }
+        cgpa: { type: number, example: 8.4 }
+        backlogs: { type: integer, default: 0 }
+        phone: { type: string, example: '9876543210' }
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+    AuthResponse:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        user: { $ref: '#/components/schemas/Me' }
+    Me:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string }
+        fullName: { type: string }
+        role: { type: string, enum: [STUDENT, RECRUITER, TPO_ADMIN] }
+        permissions: { type: array, items: { type: string }, example: [job:read, slot:book] }
+        student: { $ref: '#/components/schemas/Student' }
+        recruiter: { type: object }
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string }
+        fullName: { type: string }
+        isActive: { type: boolean }
+        role: { type: object, properties: { name: { type: string } } }
+    Student:
+      type: object
+      properties:
+        id: { type: integer }
+        userId: { type: integer }
+        rollNo: { type: string }
+        branch: { $ref: '#/components/schemas/Branch' }
+        batch: { type: integer }
+        cgpa: { type: string, example: '8.50' }
+        backlogs: { type: integer }
+        phone: { type: string, nullable: true }
+        hasResume: { type: boolean }
+        resumeOriginalName: { type: string, nullable: true }
+        resumeUploadedAt: { type: string, format: date-time, nullable: true }
+        user: { $ref: '#/components/schemas/User' }
+    StudentPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/Student' } }
+    Company:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        website: { type: string, nullable: true }
+        industry: { type: string, nullable: true }
+    CompanyInput:
+      type: object
+      properties:
+        name: { type: string, example: Acme Technologies }
+        website: { type: string, example: 'https://acme.example.com' }
+        industry: { type: string, example: Software }
+    JobInput:
+      type: object
+      required: [title, description, ctcLpa, minCgpa, maxBacklogs, batch, deadline, branches]
+      properties:
+        title: { type: string, example: Software Engineer }
+        description: { type: string, example: Work on backend services for our payments platform. }
+        location: { type: string, example: Bengaluru }
+        ctcLpa: { type: number, example: 12.5 }
+        minCgpa: { type: number, example: 7 }
+        maxBacklogs: { type: integer, example: 0 }
+        batch: { type: integer, example: 2026 }
+        deadline: { type: string, format: date-time }
+        branches: { type: array, items: { $ref: '#/components/schemas/Branch' }, example: [CSE, IT] }
+        companyId: { type: integer, description: TPO only }
+    Job:
+      allOf:
+        - $ref: '#/components/schemas/JobInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            status: { $ref: '#/components/schemas/JobStatus' }
+            company: { $ref: '#/components/schemas/Company' }
+            myApplication: { type: object, nullable: true, description: Students only }
+            eligibility: { type: array, items: { type: string }, description: 'Students only: failed rules (empty = eligible)' }
+    JobPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/Job' } }
+    Application:
+      type: object
+      properties:
+        id: { type: integer }
+        jobId: { type: integer }
+        studentId: { type: integer }
+        status: { $ref: '#/components/schemas/ApplicationStatus' }
+        allowedNext: { type: array, items: { $ref: '#/components/schemas/ApplicationStatus' } }
+        job: { $ref: '#/components/schemas/Job' }
+        student: { $ref: '#/components/schemas/Student' }
+        booking: { $ref: '#/components/schemas/Booking' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ApplicationPage:
+      allOf:
+        - $ref: '#/components/schemas/Page'
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/Application' } }
+    Slot:
+      type: object
+      properties:
+        id: { type: integer }
+        jobId: { type: integer }
+        startTime: { type: string, format: date-time }
+        endTime: { type: string, format: date-time }
+        mode: { type: string, enum: [ONLINE, ONSITE] }
+        location: { type: string, nullable: true }
+        isBooked: { type: boolean }
+        bookedByMe: { type: boolean }
+        bookingId: { type: integer }
+    Booking:
+      type: object
+      properties:
+        id: { type: integer }
+        slotId: { type: integer }
+        applicationId: { type: integer }
+        createdAt: { type: string, format: date-time }
+        slot: { $ref: '#/components/schemas/Slot' }
