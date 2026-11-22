@@ -1,0 +1,18 @@
+Concurrent booking test - 2026-11-22T16:55:45.240Z
+API: https://placement-api-obi4.onrender.com/api/v1
+Job #61 "Concurrency Demo - SDE Intern", fresh slot #7 at 2026-11-24T17:40:58.280Z
+Firing 50 simultaneous POST /slots/7/booking requests from 50 different shortlisted students...
+
+Status code   Count
+  201           1
+  409          49
+
+By outcome code:
+  BOOKED         1
+  SLOT_TAKEN     49
+
+Winner: student19 (booking #1)
+Sample 409 body: {"error":{"status":409,"code":"SLOT_TAKEN","message":"Sorry, this slot was just booked by another candidate","requestId":"97ba3f2e-f1da-4761-92fb-a793c4accdf6"}}
+All 50 requests completed in 3714 ms
+
+RESULT: PASS - expected exactly 1 x 201 and 49 x 409

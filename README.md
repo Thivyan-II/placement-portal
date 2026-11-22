@@ -8,6 +8,19 @@ A full-stack placement portal for a college Training & Placement cell, built for
   moment, exactly one succeeds (`201`) and 49 get a clean `409`. The booking runs in a transaction with
   `SELECT … FOR UPDATE`, and a `UNIQUE(slot_id)` constraint backs it up.
 
+**Live demo**
+
+| | URL |
+|---|---|
+| Client | https://placement-client-3cj4.onrender.com |
+| API | https://placement-api-obi4.onrender.com/api/v1 |
+| API docs (Swagger) | https://placement-api-obi4.onrender.com/api/docs |
+| Health | https://placement-api-obi4.onrender.com/health |
+
+Hosted on Render's free tier: the API sleeps when idle, so the first request can take up to a minute. Demo accounts
+are listed in [section 1](#seeded-accounts). Concurrency proof run against the live deployment:
+[`docs/concurrency-output-live.txt`](docs/concurrency-output-live.txt).
+
 ```
 .
 ├── server/                 Express API
@@ -246,7 +259,7 @@ skipped the lock, the database would still reject the second row, and the error 
 * **Trade-off vs. SERIALIZABLE isolation:** it would also work, but serialization failures would need catching and
   retrying everywhere. The explicit lock is narrower and easier to explain.
 
-Proof: `npm run demo:concurrency` → [`docs/concurrency-output.txt`](docs/concurrency-output.txt).
+Proof: `npm run demo:concurrency` → [`docs/concurrency-output.txt`](docs/concurrency-output.txt) (local) and [`docs/concurrency-output-live.txt`](docs/concurrency-output-live.txt) (against the Render deployment).
 
 ### Decision 3: Token storage in the client
 
