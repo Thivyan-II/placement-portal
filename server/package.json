@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node src/server.js",
+    "start:prod": "node scripts/start-production.js",
     "dev": "node --watch src/server.js",
     "db:sync": "node scripts/sync.js",
     "db:seed": "node scripts/seed.js",

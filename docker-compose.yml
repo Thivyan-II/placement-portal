@@ -1,6 +1,6 @@
 # Local stack: PostgreSQL + MongoDB + API.
 #   docker compose up -d --build
-#   docker compose exec api npm run db:reset     # first run only: schema + seed
+#   (the API creates its tables and seeds demo data on first start)
 # The React client runs separately with `npm run dev` in ./client.
 services:
   postgres:
@@ -39,6 +39,7 @@ services:
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in a .env file next to docker-compose.yml}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-100}
+      SEED_IF_EMPTY: "true"
       LOG_LEVEL: info
     volumes: [uploads:/app/uploads]
 

@@ -75,8 +75,7 @@ Seeded students have no resume, so they must upload one (Profile page) before ap
 
 ```bash
 echo "JWT_ACCESS_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")" > .env
-docker compose up -d --build
-docker compose exec api npm run db:reset
+docker compose up -d --build      # API creates tables and seeds demo data on first start
 ```
 
 ### Useful scripts (in `server/`)
@@ -400,14 +399,29 @@ Every data view has explicit loading, error (with HTTP status, error code and re
 
 ## 8. Deployment
 
-**API on Render.** Use `render.yaml` as a Blueprint, or create a Web Service manually:
-root `server/`, runtime Docker, health check `/health`. Set `DATABASE_URL` (Render Postgres), `PG_SSL=true`,
-`JWT_ACCESS_SECRET`, `MONGO_URI` (MongoDB Atlas free tier), and `CORS_ORIGINS=https://<your-client-domain>`.
-Then run `npm run db:sync` once from the Render shell. Run `SEED_STUDENTS=5000 npm run db:seed` if you want demo data
-(the free Postgres tier is small).
+The whole stack deploys from [`render.yaml`](render.yaml) (a Render Blueprint): managed PostgreSQL, the API as a
+Docker web service, and the client as a static site. MongoDB comes from a free MongoDB Atlas cluster.
 
-**Client on Netlify / Vercel / Render static.** Base directory `client/`, build `npm run build`, publish `dist/`. Set
-`VITE_API_URL=https://<your-api>.onrender.com/api/v1`. SPA routing is handled by `netlify.toml` / `public/_redirects`.
+1. **MongoDB Atlas:** create a free M0 cluster and a database user. Under *Network Access*, allow `0.0.0.0/0`, because
+   Render's outbound IPs are not fixed. Copy the connection string and add the database name, e.g.
+   `mongodb+srv://user:pass@cluster0.xxxx.mongodb.net/placement_portal`.
+2. **Render:** *New → Blueprint →* choose this repository. When asked, paste the Atlas string as `MONGO_URI`. Leave
+   `CORS_ORIGINS` and `VITE_API_URL` blank for now.
+3. On its first start the API container creates the tables and, because the database is empty, seeds demo data
+   (`SEED_IF_EMPTY=true`, 5,000 students). Later restarts only add missing tables and never reseed. That's handled by
+   `scripts/start-production.js`, since Render's free tier has no shell.
+4. Once both services have URLs, set:
+   * API → `CORS_ORIGINS=https://<client>.onrender.com`
+   * client → `VITE_API_URL=https://<api>.onrender.com/api/v1`, then **redeploy the client**. Vite bakes this value in at
+     build time.
+5. Check `https://<api>.onrender.com/health` and `/api/docs`, then log in at the client URL.
+
+**Netlify / Vercel instead of Render static:** base directory `client/`, build `npm run build`, publish `dist/`, same
+`VITE_API_URL`. SPA routing is handled by `netlify.toml` / `public/_redirects`.
+
+**Free-tier caveats:** the API sleeps after 15 minutes without traffic, so the first request takes up to a minute. Open
+the site a few minutes before a demo. Render's free PostgreSQL expires after 30 days. The demo password is public in
+this README, so treat the deployment as a demo, not as a place for real data.
 
 > Render's free web services have an ephemeral disk: uploaded resumes are lost on redeploy. For production, swap the
 > multer disk storage for object storage (S3 / Cloudinary); only `middleware/upload.js` and the resume route change.
